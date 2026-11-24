@@ -62,6 +62,17 @@ function route.isCurveGlyph(glyph)
     return CURVE_GLYPHS[glyph] == true
 end
 
+-- Speed through the curved position of a switch, from the 7th element of its Config.Switches entry
+-- ({x, y, iconDefault, iconToggled, name, inverted, speed}); 40 km/h when it is missing or not a number.
+route.DEFAULT_SWITCH_SPEED = 40
+function route.switchSpeed(switch)
+    local speed = tonumber(switch[7])
+    if speed and speed > 0 then
+        return speed
+    end
+    return route.DEFAULT_SWITCH_SPEED
+end
+
 function route.classifySignal(name)
     local prefix = name:sub(1, 2)
     if prefix == "Se" then
@@ -95,7 +106,10 @@ function route.buildGraph(config)
 
     for _, s in pairs(config.Switches or {}) do
         local x, y, iconDefault, iconToggled, name = s[1], s[2], s[3], s[4], s[5]
-        cells[key(x, y)] = {kind = "switch", name = name, iconDefault = iconDefault, iconToggled = iconToggled}
+        -- s[6] = inverted (see utils.switchActivateState), s[7] = speed through the curved position in km/h
+        -- (like the EMZZ "rychlost do odbočky"); without it 40 km/h, the usual diverging speed
+        cells[key(x, y)] = {kind = "switch", name = name, iconDefault = iconDefault, iconToggled = iconToggled,
+            speed = route.switchSpeed(s)}
     end
 
     for _, c in pairs(config.Crossings or {}) do
@@ -565,6 +579,30 @@ function route.signalsAlongRoute(graph, result)
         end
     end
     return found
+end
+
+-- Speed limit of a stretch of a built route (as route.segmentStraight below): the lowest speed of the switches used in their curved position (each from
+-- its Config.Switches entry, 40 km/h by default), or nil when the stretch is straight.
+function route.segmentSpeed(graph, result, fromIndex, toIndex)
+    local lo, hi = fromIndex, toIndex
+    if lo > hi then
+        lo, hi = hi, lo
+    end
+    local speed
+    for i = lo, hi do
+        local c = result.cells[i]
+        local cell = graph.cells[key(c.x, c.y)]
+        if cell and cell.kind == "switch" then
+            local icon = result.switches[cell.name]
+            if icon and route.isCurveGlyph(icon) then
+                local s = cell.speed or route.DEFAULT_SWITCH_SPEED
+                if not speed or s < speed then
+                    speed = s
+                end
+            end
+        end
+    end
+    return speed
 end
 
 -- Whether the stretch of a built route between result.cells[fromIndex] and

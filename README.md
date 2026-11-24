@@ -44,6 +44,8 @@ Then insert your ORMS layout into config.lua generated using the tool below.
 
 ORMS Layout Generator is available [here](https://petsox.github.io/ORMS-Layout-Generator-Web-Edition/)
 
+Switch speeds: a switch entry in config.lua may carry the speed through its curved position in km/h as the 7th element, `{x, y, "═", "╗", "Vy1", false, 60}` (the 6th element is the "inverted" flag, `false` for a normal switch). A route over a curved switch shows the speed aspect for the lowest such speed on the signal's segment (R100/R80/R60/R40/R30: the highest one the signal can show that does not exceed it; above 100 km/h no speed aspect). Without the 7th element the switch counts as 40 km/h. The Layout Generator writes it from the switch properties.
+
   </br>
 
 # ORMS Demo layout

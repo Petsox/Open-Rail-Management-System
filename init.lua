@@ -185,17 +185,27 @@ end
 
 -- Function: defaultCurveState
 -- Description: The R-prefix used for a curved segment when no physical speed sign settles
---              it (see chooseProceedState/chooseRepeaterEchoState). Czech AZD practice
---              defaults an ordinary diverging switch to 40 km/h unless a sign explicitly
---              calls for something else, so this always tries "R40"+suffix specifically --
---              never guesses at R30/R60/R80/R100, which have no real connection to this
---              particular switch and would just be whichever one happened to be listed
---              first among this signal's valid states. Falls back to nil (no prefix at all)
---              if this signal doesn't support R40 for this suffix.
-local function defaultCurveState(signalName, suffix)
-    local candidate = "R40" .. suffix
-    if hasValidState(signalName, candidate) then
-        return candidate
+--              it (see chooseProceedState/chooseRepeaterEchoState). speed is the lowest speed
+--              of the switches used in their curved position on the segment (route.segmentSpeed:
+--              the 7th element of each Config.Switches entry, 40 km/h when it is missing -- Czech
+--              practice for an ordinary diverging switch). The aspect is the highest speed step a
+--              signal can show that does not exceed it (R30/R40/R60/R80/R100); when the signal
+--              cannot show that one, the next lower step (more restrictive, still safe). A speed
+--              above 100 km/h needs no restriction (nil). Falls back to nil (no prefix at all) if
+--              this signal supports none of them for this suffix.
+local SPEED_STEPS = {100, 80, 60, 40, 30}
+local function defaultCurveState(signalName, suffix, speed)
+    speed = speed or route.DEFAULT_SWITCH_SPEED
+    if speed > SPEED_STEPS[1] then
+        return nil
+    end
+    for _, step in ipairs(SPEED_STEPS) do
+        if step <= speed then
+            local candidate = "R" .. step .. suffix
+            if hasValidState(signalName, candidate) then
+                return candidate
+            end
+        end
     end
     return nil
 end
@@ -243,7 +253,8 @@ local function extractDownstreamSpeed(downstreamState, downstreamName)
     return nil
 end
 
-local function chooseProceedState(signalName, allStraight, downstreamState, downstreamName)
+-- segmentSpeed: speed limit of this signal's own segment (route.segmentSpeed), nil = straight
+local function chooseProceedState(signalName, segmentSpeed, downstreamState, downstreamName)
     -- An Inserted (VS/VL) signal only ever shows one of two things -- "go" or its own
     -- most-restrictive "no" (chooseRestrictiveState's StujPosunZak) -- never the full
     -- Vystraha/Volno/R-prefix vocabulary a real Main signal has. It must still reflect whether
@@ -275,8 +286,8 @@ local function chooseProceedState(signalName, allStraight, downstreamState, down
         end
     end
 
-    if not allStraight then
-        local prefixed = defaultCurveState(signalName, suffix)
+    if segmentSpeed then
+        local prefixed = defaultCurveState(signalName, suffix, segmentSpeed)
         if prefixed then
             return prefixed
         end
@@ -293,10 +304,10 @@ end
 --              of plain "OpakOcek40", falling back to the plain form when this repeater has
 --              no such combined state (not every speed has one, e.g. there's no
 --              "R40OpakVolno").
-local function chooseRepeaterEchoState(signalName, allStraight, carriedState)
+local function chooseRepeaterEchoState(signalName, segmentSpeed, carriedState)
     local plain = "Opak" .. utils.simplifyStateForPreview(carriedState)
-    if not allStraight then
-        local prefixed = defaultCurveState(signalName, plain)
+    if segmentSpeed then
+        local prefixed = defaultCurveState(signalName, plain, segmentSpeed)
         if prefixed then
             return prefixed
         end
@@ -431,12 +442,12 @@ local function applyRouteChainStates(entranceSignal, entranceObj, relevant, resu
     local downstreamIndex = #result.cells
     for i = #relevant, 1, -1 do
         local entry = relevant[i]
-        local segmentStraight = route.segmentStraight(routeGraph, result, entry.index, downstreamIndex)
+        local segmentSpeed = route.segmentSpeed(routeGraph, result, entry.index, downstreamIndex)
         local appliedState
         if entry.kind == "repeater" and carriedName then
-            appliedState = chooseRepeaterEchoState(entry.name, segmentStraight, carriedState)
+            appliedState = chooseRepeaterEchoState(entry.name, segmentSpeed, carriedState)
         else
-            appliedState = chooseProceedState(entry.name, segmentStraight, carriedState, carriedName)
+            appliedState = chooseProceedState(entry.name, segmentSpeed, carriedState, carriedName)
             carriedState = appliedState
             carriedName = entry.name
         end
@@ -447,12 +458,12 @@ local function applyRouteChainStates(entranceSignal, entranceObj, relevant, resu
     -- The entrance itself can be a repeater too (e.g. "Lc3" standing in for a departure
     -- signal) -- it echoes the same way any repeater along the route would, not just the
     -- ones strictly in between.
-    local entranceSegmentStraight = route.segmentStraight(routeGraph, result, 1, downstreamIndex)
+    local entranceSegmentSpeed = route.segmentSpeed(routeGraph, result, 1, downstreamIndex)
     local entranceState
     if route.classifySignal(entranceSignal[3]) == "repeater" and carriedName then
-        entranceState = chooseRepeaterEchoState(entranceSignal[3], entranceSegmentStraight, carriedState)
+        entranceState = chooseRepeaterEchoState(entranceSignal[3], entranceSegmentSpeed, carriedState)
     else
-        entranceState = chooseProceedState(entranceSignal[3], entranceSegmentStraight, carriedState, carriedName)
+        entranceState = chooseProceedState(entranceSignal[3], entranceSegmentSpeed, carriedState, carriedName)
     end
     applyMainSignalState(entranceSignal, entranceObj, entranceState)
 end
