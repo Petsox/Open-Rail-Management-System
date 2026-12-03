@@ -930,7 +930,27 @@ for _, signal in pairs(config.Signals) do
         if signalMenus[signal[3]] == false then
             -- If not, we create the menu
             signalMenus[signal[3]] = true
-            local signalMenu = workspace:addChild(GUI.titledWindow(workspace.width - 30, workspace.height - 25, 30, 25, signal[3], true))
+
+            -- Every state the signal can show (a shunting signal leaves out Stuj)
+            local menuStates = {}
+            for _, state in pairs(controllers.Signals.getValidStatesForSignal(signal[3]) or {}) do
+                if not (string.lower(state) == "stuj" and string.sub(signal[3], 1, 2) == "Se") then
+                    menuStates[#menuStates + 1] = state
+                end
+            end
+
+            -- The menu has to fit on the screen: the states go in as many columns as needed, the window is as
+            -- tall as its longest column (title row on top, one empty row below) and sits in the bottom right
+            -- corner above the [Settings] [Route] [Exit] row.
+            local BUTTON_WIDTH, COLUMN_GAP = 20, 2
+            local maxRows = math.max(1, workspace.height - 4)
+            local columns = math.max(1, math.ceil(#menuStates / maxRows))
+            local rows = math.max(1, math.ceil(#menuStates / columns))
+            local menuWidth = math.min(workspace.width, 10 + columns * BUTTON_WIDTH + (columns - 1) * COLUMN_GAP)
+            local menuHeight = rows + 3
+            local menuX = math.max(1, workspace.width - menuWidth)
+            local menuY = math.max(1, workspace.height - menuHeight)
+            local signalMenu = workspace:addChild(GUI.titledWindow(menuX, menuY, menuWidth, menuHeight, signal[3], true))
             signalMenu.actionButtons.close.onTouch = function()
                 -- When the close button is clicked, we remove the menu and set it's existence to false
                 signalMenu:remove()
@@ -938,20 +958,24 @@ for _, signal in pairs(config.Signals) do
                 setSignalStateGUI(newSignal, controllers.Signals.getState(signal[3]), signal)
             end
 
+            -- The state the signal shows now gets the green bar. Compared without case: an older
+            -- SignalCraft-Integrations lists the states as e.g. "Odnavdovjizdu", getState says "OdNavDovJizdu".
+            local currentState = string.lower(controllers.Signals.getState(signal[3]) or "")
+
             -- We then add all the possible states to the menu
-            for i, state in pairs(controllers.Signals.getValidStatesForSignal(signal[3])) do
-                if state == "Stuj" and string.sub(signal[3], 1, 2) == "Se" then goto continue end
-                local signalMenuState = signalMenu:addChild(GUI.button(5, i+1, 20, 1, 0x555555, 0x000000, 0x19ED15, 0x000000, state))
+            for i, state in ipairs(menuStates) do
+                local column, row = math.floor((i - 1) / rows), (i - 1) % rows
+                local signalMenuState = signalMenu:addChild(GUI.button(5 + column * (BUTTON_WIDTH + COLUMN_GAP), row + 2, BUTTON_WIDTH, 1, 0x555555, 0x000000, 0x19ED15, 0x000000, state))
                 signalMenuState.switchMode = true
                 signalMenuState.animated = false
+                local stateLower = string.lower(state)
                 -- PN state is highlited red (for safety reasons)
-                if state == "PN" then signalMenuState.colors.default.text = 0xFC0303 end
+                if stateLower == "pn" then signalMenuState.colors.default.text = 0xFC0303 end
                 -- We highlight the current state that the signal is in
-                local currentState = controllers.Signals.getState(signal[3])
-                if currentState == state then
+                if currentState == stateLower then
                     signalMenuState.pressed = true
                 end
-                if currentState == "Stuj" and state == "PosunZak" then signalMenuState.pressed = true end
+                if currentState == "stuj" and stateLower == "posunzak" then signalMenuState.pressed = true end
                 signalMenuState.onTouch = function()
                     -- When a state is clicked, we check if the signal is a normal signal or an expect signal
                     if not (string.sub(signal[3], 1, 2) == "Pr") then
@@ -964,14 +988,13 @@ for _, signal in pairs(config.Signals) do
                     else
                         -- If it's an expect signal, we alert the user that the expect signal is controlled automatically
                         signalMenuState.pressed = false
-                        if controllers.Signals.getState(signal[3]) == state then
+                        if string.lower(controllers.Signals.getState(signal[3]) or "") == stateLower then
                             signalMenuState.pressed = true
                         end
                         workspace:draw()
                         GUI.alert("Předvěsti jsou ovládány automaticky / Expect signals are controlled automatically")
                     end
                 end
-                ::continue::
             end
             workspace:draw()
         end
