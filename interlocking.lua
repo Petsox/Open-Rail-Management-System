@@ -21,6 +21,7 @@ Interlocking.__index = Interlocking
 -- without a detector counts as occupied behind the signal; how long a switch throws
 local RELAY_TIME, T_FREE, T_SHUNT, T_TRAIN = 1.5, 5, 60, 180
 local T_EMERGENCY, UNDETECTED, THROW_TIME = 180, 30, 3
+local QUICK = 2             -- so many short sections in a row can a quick train leave unseen
 local PN_TIME, PN_MAX = 90, 180
 local ARM_FAULT, CLOSED_LONG = 40, 600
 Interlocking.QUEUE_SIZE = 15
@@ -553,7 +554,8 @@ local function lock(self, r)
     if r.goal then r.state[r.goal] = "z" end
     r.lockedAt = self.time
     r.aspectFrom = self.time + RELAY_TIME
-    r.firstWas = self:occ(r.units[1]) == true
+    r.was, r.gap, r.behind, r.seen = {}, {}, {}, {}
+    for i, id in ipairs(r.units) do r.was[i] = self:occ(id) == true end
     self:log("cesta", self:routeName(r) .. " v závěru")
 end
 
@@ -605,23 +607,27 @@ function Interlocking:switchesReady(r)
     return true
 end
 
--- {bool} by the index of the unit. A section without a detector counts as occupied for a while after the train passed
--- the signal, until the train is seen further on.
+-- {bool} by the index of the unit. A section without a detector counts as occupied for a while after the train left the
+-- one before it (passed the signal), until the train is seen further on. Those far ahead of the train are free.
 local function occupiedUnits(self, r)
     local obs = {}
-    local moving = r.passed and self.time - r.passedAt < UNDETECTED
     for i, id in ipairs(r.units) do
         local now = self:occ(id)
-        if now ~= nil then
-            obs[i] = now
-        elseif moving then
+        obs[i] = now == true
+        if now == nil and r.passed then
             local reached = false
             for j = i + 1, #r.units do
                 if self:occ(r.units[j]) ~= nil and r.state[r.units[j]] ~= "z" then reached = true end
             end
-            obs[i] = not reached
-        else
-            obs[i] = false
+            if not reached and not r.gap[i] then
+                local previous = r.units[i - 1]
+                local into
+                if not previous then into = true
+                elseif self:occ(previous) == nil then into = r.gap[i - 1] ~= nil
+                else into = r.state[previous] ~= "z" and not self:occ(previous) end
+                if into then r.gap[i] = self.time end
+            end
+            obs[i] = not reached and r.gap[i] ~= nil and self.time - r.gap[i] < UNDETECTED
         end
     end
     return obs
@@ -685,22 +691,45 @@ local function released(r)
     return true
 end
 
--- the train passed the signal: seen on the zone right behind it, else it came from the section before the signal into the
--- first section of the route
+-- The train passed the signal: seen on the zone a few rails behind it, else it came from the section before the signal into
+-- the first watched section of the route (or right into the next one: a short section, a quick train).
 local function watchSignal(self, r)
-    local first = r.units[1]
     local zone = nil
     if r.kind == "VC" then zone = self:occ("N:" .. r.from) end
-    local now = self:occ(first) == true
-    local was = r.firstWas
-    r.firstWas = now
+    local watched, second             -- the first two watched sections
+    local front, ahead                -- the first and the last one occupied
+    local fresh = false               -- the first one was occupied just now
+    for i, id in ipairs(r.units) do
+        local now = self:occ(id)
+        if now ~= nil then
+            if not watched then watched = i elseif not second then second = i end
+        end
+        if now then
+            if not front then front, fresh = i, not r.was[i] end
+            ahead = i
+        end
+        r.was[i] = now == true
+    end
     if r.passed then return end
-    if zone ~= nil then
-        local later = false
-        for i = 2, #r.units do later = later or self:occ(r.units[i]) == true end
-        if zone or (r.state[first] ~= "z" and later) then passed(self, r) end
-    elseif now and not was then
-        if r.before == nil or self:occ(r.before) == nil or recently(self, r.before) then passed(self, r) end
+    if front ~= 1 then r.entering = nil end
+    -- the train may be a while in the sections nobody watches
+    local seen = r.before and self.seenAt[r.before]
+    local function left(gap)
+        return r.before ~= nil and (recently(self, r.before) or (gap and seen ~= nil and self.time - seen < UNDETECTED))
+    end
+    local came = r.before == nil or self:occ(r.before) == nil or left(watched ~= nil and watched > 1)
+    if zone then
+        passed(self, r)
+    elseif zone == false and front == 1 then
+        -- between the signal and the zone; a short train has left the section before the signal already
+        if fresh and came then r.entering = true end
+        if r.state[r.units[1]] ~= "z" and ahead > 1 then passed(self, r) end
+    elseif zone == false and r.state[r.units[1]] ~= "z" and front then
+        passed(self, r)
+    elseif front and fresh and came and front == watched then
+        passed(self, r)
+    elseif front and fresh and front == second and ahead <= front + 1 and left(second > 2) then
+        passed(self, r)
     elseif r.direct and r.aspect and r.approach and r.before and self:occ(r.before) == false then
         passed(self, r)
     end
@@ -717,7 +746,7 @@ local function stepLocked(self, r)
         -- first section does not: the signal goes to stop when the train is a few rails behind it
         local any = false
         local zone = self:occ("N:" .. r.from)
-        for i = (zone ~= nil and before) and 2 or 1, n do any = any or obs[i] end
+        for i = (zone ~= nil and (before or r.entering)) and 2 or 1, n do any = any or obs[i] end
         if r.aspect and any then dropAspect(self, r, "obsazený úsek v jízdní cestě") end
     elseif r.aspect then
         -- "Posun dovolen" drops when the movement left the section before the signal (or the first one behind it)
@@ -731,11 +760,27 @@ local function stepLocked(self, r)
             if r.passed then moveNumber(self, r, id) end
         end
     end
-    -- a train so quick that it was never seen on a short section: the next one touched, the section free
-    for i = n - 1, 1, -1 do
-        local id = r.units[i]
-        if r.passed and r.state[id] == "z" and self:occ(id) == false and r.state[r.units[i + 1]] ~= "z" then r.state[id] = "o" end
+    -- where the rails behind a passed signal are watched too, it goes to stop when the train is there
+    for k, p in ipairs(r.passes) do
+        if r.passed and self:occ("N:" .. p.name) and r.state[r.units[p.unit]] ~= "z" then r.behind[k] = true end
     end
+    -- a train so quick that it was never seen on a short section (or nobody watches it): touched further on. Something
+    -- seen far ahead of the train is another vehicle, the sections between them stay locked.
+    if r.passed then
+        local last, watched = 0, 0
+        for i, id in ipairs(r.units) do
+            if self:occ(id) then r.seen[i] = true end
+            if r.state[id] ~= "z" then
+                if watched <= QUICK then
+                    for k = last + 1, i - 1 do r.state[r.units[k]] = "o" end
+                end
+                last, watched = i, 0
+            elseif self:occ(id) ~= nil then
+                watched = watched + 1
+            end
+        end
+    end
+    -- the sections are released one after another behind the train
     for i, id in ipairs(r.units) do
         if r.state[id] == "o" then
             local last = i == n
@@ -744,7 +789,7 @@ local function stepLocked(self, r)
                 local all = true
                 for j = 1, n - 1 do all = all and r.state[r.units[j]] == "x" end
                 if all then r.state[id] = "x" end
-            elseif not obs[i] and (last or r.state[r.units[i + 1]] ~= "z") then
+            elseif not obs[i] and (last or r.state[r.units[i + 1]] ~= "z") and (i == 1 or r.state[r.units[i - 1]] == "x") then
                 r.state[id] = "x"
             elseif r.direct and r.passed and before == false then
                 r.state[id] = "x"
@@ -844,6 +889,19 @@ local function speedWithSign(self, speed, nextName)
     return speed
 end
 
+-- The k-th signal the route passes lets the train go on: nothing is in its part of the route, up to the next such signal
+-- (but for the train itself, that has just touched the section behind the signal and is not at its zone yet).
+local function passOpen(self, r, k)
+    local at, nextPass = r.passes[k].unit, r.passes[k + 1]
+    for i = at + 1, nextPass and nextPass.unit - 1 or #r.units do
+        if r.state[r.units[i]] ~= "z" then return false end
+    end
+    local state = r.state[r.units[at]]
+    if state == "z" then return true end
+    return state == "o" and not r.behind[k] and self:occ("N:" .. r.passes[k].name) == false
+        and at > 1 and (r.seen[at - 1] or self:occ(r.units[at - 1]) == nil) or false
+end
+
 -- the aspect of a signal of a train route: k = 0 the entrance, k = i the i-th signal the route passes
 local function trainAspect(self, r, k, depth)
     local own = k == 0 and r.from or r.passes[k].name
@@ -853,7 +911,7 @@ local function trainAspect(self, r, k, depth)
     local nextName, nextAspect
     if nextPass then
         nextName = nextPass.name
-        nextAspect = trainAspect(self, r, k + 1, depth)
+        nextAspect = passOpen(self, r, k + 1) and trainAspect(self, r, k + 1, depth) or "stuj"
     elseif r.nextName then
         nextName = r.nextName
         nextAspect = depth > 6 and "stuj" or self:aspect(nextName, depth + 1)
@@ -881,7 +939,7 @@ function Interlocking:aspect(name, depth)
             if (r.aspect or r.passed) and not r.timer and not r.dropped then
                 for k, p in ipairs(r.passes) do
                     -- behind the train the passed signals go to stop too
-                    if p.name == name and r.state[r.units[p.unit]] == "z" and self:switchesReady(r) then
+                    if p.name == name and passOpen(self, r, k) and self:switchesReady(r) then
                         return trainAspect(self, r, k, depth)
                     end
                 end
