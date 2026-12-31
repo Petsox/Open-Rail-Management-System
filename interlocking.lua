@@ -926,7 +926,8 @@ local function trainAspect(self, r, k, depth)
         return (aspects.allowsTrain(nextAspect) or nextAspect == "odjezd") and "odjezd" or "stuj"
     end
     -- a route signal (Sc, Lc) stands right before the next one: it repeats it (Opakování návěsti)
-    return aspects.compose(speedWithSign(self, speed, nextName), aspects.distantFor(nextAspect), kind == "repeater" and nextName ~= nil)
+    return aspects.compose(speedWithSign(self, speed, nextName), aspects.distantFor(nextAspect),
+        kind == "repeater" and nextName ~= nil, self.signals[own].valid)
 end
 
 function Interlocking:aspect(name, depth)

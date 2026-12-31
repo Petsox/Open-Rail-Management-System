@@ -7,12 +7,24 @@
 -- "ocek60", "opakvystraha", "40opakocek40" ...
 local aspects = {}
 
--- speeds a Czech signal can show, from the highest
-local SPEED_STEPS = {100, 80, 60, 40, 30}
+-- speeds a Czech signal can show, from the highest: 40, 60, 80 and 100 with lights and stripes, 30 with a lamp or the
+-- light indicator, the others with a number on the light indicator (SignalCraft states R50..., R70..., R120...)
+local SPEED_STEPS = {160, 140, 120, 100, 80, 70, 60, 50, 40, 30}
+-- speeds the upper light announces
+local ANNOUNCED = {100, 80, 60, 40}
 
--- the highest speed a signal can show that does not exceed the given one; nil = no restriction to show
-function aspects.speedStep(speed)
-    if not speed or speed > SPEED_STEPS[1] then return nil end
+-- the signal has the light indicator (one of the states with 120 km/h is among those it can show)
+local function hasIndicator(valid)
+    for state in pairs(valid or {}) do
+        if state:match("^r120") then return true end
+    end
+    return false
+end
+
+-- the highest speed a signal can show that does not exceed the given one; nil = no restriction to show. Over 100 km/h
+-- only a signal with the light indicator has something to show (valid = the states it can show).
+function aspects.speedStep(speed, valid)
+    if not speed or speed > SPEED_STEPS[1] or speed > 100 and not hasIndicator(valid) then return nil end
     for _, step in ipairs(SPEED_STEPS) do
         if step <= speed then return step end
     end
@@ -45,9 +57,10 @@ function aspects.distantFor(nextAspect)
     return "volno"
 end
 
--- the aspect of a main signal: speed = over its own stretch (nil = straight), distant = distantFor(next)
-function aspects.compose(speed, distant, repeating)
-    local step = aspects.speedStep(speed)
+-- the aspect of a main signal: speed = over its own stretch (nil = straight), distant = distantFor(next), valid = the
+-- states the signal can show
+function aspects.compose(speed, distant, repeating, valid)
+    local step = aspects.speedStep(speed, valid)
     return (step and step or "") .. (repeating and "opak" or "") .. distant
 end
 
@@ -63,9 +76,16 @@ local function pick(valid, wanted, last)
     return last
 end
 
+-- the upper light: a speed that cannot be announced (50, 70, 120 ...) as the nearest lower one, 30 km/h as 40 (SŽ D1
+-- art. 760)
 local CAPITAL = {volno = "Volno", vystraha = "Vystraha"}
 local function distantState(rest)
-    return CAPITAL[rest] or "Ocek" .. rest:sub(5)
+    if CAPITAL[rest] then return CAPITAL[rest] end
+    local speed = tonumber(rest:sub(5)) or 0
+    for _, step in ipairs(ANNOUNCED) do
+        if step <= speed then return "Ocek" .. step end
+    end
+    return "Ocek40"
 end
 
 local function trainStates(speed, opak, rest)
@@ -75,7 +95,9 @@ local function trainStates(speed, opak, rest)
     if opak then
         -- a route signal repeating the next main one: Opak..., R40Opak...; without them as a main signal would
         if speed then
-            add("R" .. speed .. "Opak" .. distant)
+            for _, step in ipairs(SPEED_STEPS) do
+                if step <= speed and (step >= 40 or step == speed) then add("R" .. step .. "Opak" .. distant) end
+            end
             add("R40Opak" .. distant)
             add("R40OpakVystraha")
         else
